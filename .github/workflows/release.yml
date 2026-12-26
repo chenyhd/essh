@@ -19,7 +19,7 @@ jobs:
     outputs:
       skip: ${{ steps.release.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: release
@@ -37,7 +37,7 @@ jobs:
     outputs:
       skip: ${{ steps.release.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: release
