@@ -42,6 +42,7 @@ func ListTmuxSessions(host string, port int, user, password string) (sessions []
 		return nil, false, err
 	}
 	defer client.Close()
+	defer startKeepAlive(client)() // don't hang on a link that dies mid-listing
 
 	sess, err := client.NewSession()
 	if err != nil {

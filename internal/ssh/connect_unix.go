@@ -74,7 +74,9 @@ func autoReconnect(broker *stdinBroker, host string, port int, user, password, c
 
 	for time.Now().Before(deadline) {
 		fmt.Fprintf(os.Stderr, "Reconnecting in %s (Enter to retry now)...\r\n", backoff)
-		broker.sleepOrEnter(backoff)
+		if err := broker.sleepOrEnter(backoff); err != nil {
+			return err
+		}
 
 		fmt.Fprintf(os.Stderr, "Reconnecting to %s@%s:%d...\r\n", user, host, port)
 		start := time.Now()

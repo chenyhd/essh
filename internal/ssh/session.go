@@ -5,14 +5,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
 // Dial creates an SSH client connection with shared config (timeout, auth, host key).
+// The whole attempt is bounded: the TCP connect by dialTimeout and the SSH
+// handshake and authentication by handshakeTimeout.
 func Dial(host string, port int, user, password string) (*ssh.Client, error) {
+	return dial(host, port, user, password, handshakeTimeout)
+}
+
+const (
+	dialTimeout      = 10 * time.Second
+	handshakeTimeout = 30 * time.Second
+)
+
+func dial(host string, port int, user, password string, handshake time.Duration) (*ssh.Client, error) {
 	hostKey, err := hostKeyCallback()
 	if err != nil {
 		return nil, fmt.Errorf("loading known_hosts: %w", err)
@@ -22,15 +36,25 @@ func Dial(host string, port int, user, password string) (*ssh.Client, error) {
 		User:            user,
 		Auth:            authMethods(password),
 		HostKeyCallback: hostKey,
-		Timeout:         10 * time.Second,
 	}
 
-	addr := fmt.Sprintf("%s:%d", host, port)
-	client, err := ssh.Dial("tcp", addr, config)
+	// Saved IPv6 hosts keep the brackets of user@[::1]:22; JoinHostPort adds its own.
+	addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	conn, err := net.DialTimeout("tcp", addr, dialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", addr, err)
 	}
-	return client, nil
+	// ClientConfig.Timeout only covers the TCP connect. Without a deadline here, a
+	// peer that accepts the connection but never answers (half-dead host, VPN or
+	// proxy still coming back after a drop) would hang the reconnect forever.
+	conn.SetDeadline(time.Now().Add(handshake))
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("connecting to %s: %w", addr, err)
+	}
+	conn.SetDeadline(time.Time{})
+	return ssh.NewClient(c, chans, reqs), nil
 }
 
 const (
@@ -47,28 +71,34 @@ const (
 // when the session ends normally to shut the goroutine down.
 func startKeepAlive(client *ssh.Client) func() {
 	done := make(chan struct{})
-	go func() {
-		fails := 0
-		for {
-			select {
-			case <-done:
-				return
-			case <-time.After(keepAliveInterval):
-			}
-			if keepAlivePing(client, keepAliveTimeout) != nil {
-				fails++
-				if fails >= keepAliveMaxFails {
-					client.Close()
-					return
-				}
-				// Link is suspect; retry immediately rather than waiting a
-				// full interval so the disconnect surfaces quickly.
-				continue
-			}
-			fails = 0
-		}
-	}()
+	ping := func() error { return keepAlivePing(client, keepAliveTimeout) }
+	go keepAliveLoop(done, keepAliveInterval, ping, func() { client.Close() })
 	return func() { close(done) }
+}
+
+func keepAliveLoop(done <-chan struct{}, interval time.Duration, ping func() error, onDead func()) {
+	fails := 0
+	wait := interval
+	for {
+		select {
+		case <-done:
+			return
+		case <-time.After(wait):
+		}
+		if ping() == nil {
+			fails = 0
+			wait = interval
+			continue
+		}
+		fails++
+		if fails >= keepAliveMaxFails {
+			onDead()
+			return
+		}
+		// Link is suspect; retry immediately rather than waiting a full
+		// interval so the disconnect surfaces quickly.
+		wait = 0
+	}
 }
 
 // keepAlivePing sends a single keepalive request and returns an error if the
@@ -178,13 +208,51 @@ func (b *stdinBroker) forward(stdin io.WriteCloser, done <-chan struct{}) {
 	}
 }
 
+// errInterrupted is returned when the user presses Ctrl+C while no session is
+// live. On Windows the console stays in raw mode between sessions, so Ctrl+C
+// arrives as a plain 0x03 byte instead of a signal and has to be handled here.
+var errInterrupted = errors.New("cancelled")
+
+func hasCtrlC(chunk []byte) bool { return bytes.IndexByte(chunk, 3) >= 0 }
+
+// whileDialing runs dial while watching the keyboard, so Ctrl+C can abandon an
+// attempt that is stuck. Other input is discarded rather than left to block the
+// reader and then be typed into the new session.
+func (b *stdinBroker) whileDialing(dial func() (*ssh.Client, error)) (*ssh.Client, error) {
+	type result struct {
+		client *ssh.Client
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		client, err := dial()
+		done <- result{client, err}
+	}()
+	ch := b.ch
+	for {
+		select {
+		case r := <-done:
+			return r.client, r.err
+		case chunk, ok := <-ch:
+			if !ok {
+				ch = nil // stdin closed; just wait for the dial
+			} else if hasCtrlC(chunk) {
+				return nil, errInterrupted
+			}
+		}
+	}
+}
+
 // waitForLine blocks until the user presses Enter (a chunk containing CR or LF),
-// returning io.EOF if stdin closes first.
+// returning io.EOF if stdin closes first or errInterrupted on Ctrl+C.
 func (b *stdinBroker) waitForLine() error {
 	for {
 		chunk, ok := <-b.ch
 		if !ok {
 			return io.EOF
+		}
+		if hasCtrlC(chunk) {
+			return errInterrupted
 		}
 		if bytes.ContainsAny(chunk, "\r\n") {
 			return nil
@@ -192,27 +260,30 @@ func (b *stdinBroker) waitForLine() error {
 	}
 }
 
-// sleepOrEnter waits up to d, returning true if the user pressed Enter (a chunk
-// containing CR or LF) to skip the remaining wait. Any other input received
-// during the wait is discarded. Because the broker is the sole reader of
+// sleepOrEnter waits up to d, returning early if the user presses Enter (a chunk
+// containing CR or LF) to skip the remaining wait, or with errInterrupted on
+// Ctrl+C. Any other input received during the wait is discarded. Because the broker is the sole reader of
 // os.Stdin, this needs no read deadlines and never races a session's input pump.
-func (b *stdinBroker) sleepOrEnter(d time.Duration) bool {
+func (b *stdinBroker) sleepOrEnter(d time.Duration) error {
 	if d <= 0 {
-		return false
+		return nil
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	for {
 		select {
 		case <-timer.C:
-			return false
+			return nil
 		case chunk, ok := <-b.ch:
 			if !ok {
 				<-timer.C
-				return false
+				return nil
+			}
+			if hasCtrlC(chunk) {
+				return errInterrupted
 			}
 			if bytes.ContainsAny(chunk, "\r\n") {
-				return true
+				return nil
 			}
 		}
 	}

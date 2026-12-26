@@ -46,6 +46,9 @@ func Connect(host string, port int, user, password, command string) error {
 		if err == nil || isCleanExit(err) {
 			return nil
 		}
+		if errors.Is(err, errInterrupted) {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "\r\nConnection lost: %v\r\n", err)
 
 		if err := reconnectLoop(broker, host, port, user, password, command, fd, oldState); err != nil {
@@ -73,6 +76,9 @@ func reconnectLoop(broker *stdinBroker, host string, port int, user, password, c
 		if err == nil || isCleanExit(err) {
 			return nil
 		}
+		if errors.Is(err, errInterrupted) {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "Connection lost: %v\r\n", err)
 	}
 }
@@ -85,13 +91,18 @@ func autoReconnect(broker *stdinBroker, host string, port int, user, password, c
 
 	for time.Now().Before(deadline) {
 		fmt.Fprintf(os.Stderr, "Reconnecting in %s (Enter to retry now)...\r\n", backoff)
-		broker.sleepOrEnter(backoff)
+		if err := broker.sleepOrEnter(backoff); err != nil {
+			return err
+		}
 
 		fmt.Fprintf(os.Stderr, "Reconnecting to %s@%s:%d...\r\n", user, host, port)
 		start := time.Now()
 		connected, err := runSession(broker, host, port, user, password, command, fd, oldState)
 		if err == nil || isCleanExit(err) {
 			return nil
+		}
+		if errors.Is(err, errInterrupted) {
+			return err
 		}
 		fmt.Fprintf(os.Stderr, "Connection lost: %v\r\n", err)
 
@@ -117,7 +128,9 @@ func waitForEnter(broker *stdinBroker, host string, port int, user string) error
 // connection (TCP timeout, host down) from a session that connected and then
 // dropped, since the two have very different retry semantics.
 func runSession(broker *stdinBroker, host string, port int, user, password, command string, fd int, oldState *term.State) (bool, error) {
-	client, err := Dial(host, port, user, password)
+	client, err := broker.whileDialing(func() (*ssh.Client, error) {
+		return Dial(host, port, user, password)
+	})
 	if err != nil {
 		return false, err
 	}
