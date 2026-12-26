@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/chenyhd/essh/internal/crypto"
+	"github.com/chenyhd/essh/internal/fsutil"
 )
 
 // Server represents a saved SSH server entry.
@@ -47,7 +48,7 @@ func Save(path string, store *Store) error {
 	if err != nil {
 		return fmt.Errorf("marshaling storage: %w", err)
 	}
-	return os.WriteFile(path, data, 0600)
+	return fsutil.WriteFileAtomic(path, data)
 }
 
 // Init creates a new storage file with the given encryption password.

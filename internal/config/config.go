@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/chenyhd/essh/internal/fsutil"
 )
 
 const configDir = ".essh"
@@ -37,7 +39,7 @@ func Path() (string, error) {
 
 // ExpandPath expands a leading ~ to the user's home directory.
 func ExpandPath(p string) string {
-	if strings.HasPrefix(p, "~/") {
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return p
@@ -53,8 +55,8 @@ func CollapsePath(p string) string {
 	if err != nil {
 		return p
 	}
-	if strings.HasPrefix(p, home+"/") {
-		return "~" + p[len(home):]
+	if rest, ok := strings.CutPrefix(p, home+string(filepath.Separator)); ok {
+		return "~/" + filepath.ToSlash(rest)
 	}
 	return p
 }
@@ -93,5 +95,5 @@ func Save(cfg *Config) error {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
 	p := filepath.Join(dir, configFile)
-	return os.WriteFile(p, data, 0600)
+	return fsutil.WriteFileAtomic(p, data)
 }

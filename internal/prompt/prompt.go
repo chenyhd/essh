@@ -53,13 +53,14 @@ func Confirm(msg string) (bool, error) {
 	return answer == "y" || answer == "yes", nil
 }
 
-// ReadPasswordConfirm reads a password twice and ensures they match.
-func ReadPasswordConfirm(prompt, confirmPrompt string) (string, error) {
-	pw, err := ReadPassword(prompt)
+// ReadSecretConfirm reads a secret twice and ensures both entries match. Like
+// ReadSecret, it never reads from ESSH_PASSWORD.
+func ReadSecretConfirm(prompt, confirmPrompt string) (string, error) {
+	pw, err := ReadSecret(prompt)
 	if err != nil {
 		return "", err
 	}
-	pw2, err := ReadPassword(confirmPrompt)
+	pw2, err := ReadSecret(confirmPrompt)
 	if err != nil {
 		return "", err
 	}

@@ -8,13 +8,22 @@ import (
 
 const KeyfileLen = 32
 
-// GenerateKeyfile writes 32 cryptographically random bytes to the given path.
+// GenerateKeyfile writes 32 cryptographically random bytes to a new file at the
+// given path. It never overwrites one: a lost keyfile cannot be recovered.
 func GenerateKeyfile(path string) error {
 	data := make([]byte, KeyfileLen)
 	if _, err := rand.Read(data); err != nil {
 		return fmt.Errorf("generating keyfile: %w", err)
 	}
-	return os.WriteFile(path, data, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("creating keyfile: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fmt.Errorf("writing keyfile: %w", err)
+	}
+	return f.Close()
 }
 
 // LoadKeyfile reads keyfile contents from the given path.

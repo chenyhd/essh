@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/chenyhd/essh/internal/config"
 	"github.com/chenyhd/essh/internal/crypto"
@@ -341,7 +343,7 @@ func tmuxCommand(useTmux bool, srv *storage.Server, sshPassword string) (string,
 func cmdInit() error {
 	// Check if already initialized
 	if _, err := config.Load(); err == nil {
-		ok, err := prompt.Confirm("essh is already initialized. Overwrite? [y/N] ")
+		ok, err := prompt.Confirm("essh is already initialized. Set it up again? (saved servers are kept) [y/N] ")
 		if err != nil {
 			return err
 		}
@@ -365,18 +367,35 @@ func cmdInit() error {
 		dir = config.ExpandPath(dir)
 	}
 
-	encPassword, err := prompt.ReadPasswordConfirm("Encryption password: ", "Confirm password: ")
+	storagePath := filepath.Join(dir, "essh-storage.json")
+
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("creating directory: %w", err)
+	}
+
+	// Adopt an existing storage file (say, synced from another machine) rather
+	// than overwriting the servers in it.
+	var existing *storage.Store
+	if _, err := os.Stat(storagePath); err == nil {
+		if existing, err = storage.Load(storagePath); err != nil {
+			return err
+		}
+		fmt.Printf("Using existing storage at %s (%d servers)\n", storagePath, len(existing.Servers))
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking storage: %w", err)
+	}
+
+	var encPassword string
+	if existing != nil || os.Getenv("ESSH_PASSWORD") != "" {
+		encPassword, err = prompt.ReadPassword("Encryption password: ")
+	} else {
+		encPassword, err = prompt.ReadSecretConfirm("Encryption password: ", "Confirm password: ")
+	}
 	if err != nil {
 		return err
 	}
 	if encPassword == "" {
 		return fmt.Errorf("password cannot be empty")
-	}
-
-	storagePath := filepath.Join(dir, "essh-storage.json")
-
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("creating directory: %w", err)
 	}
 
 	// Keyfile setup (default: enabled)
@@ -394,24 +413,36 @@ func cmdInit() error {
 		} else {
 			keyfilePath = config.ExpandPath(keyfilePath)
 		}
-		if err := crypto.GenerateKeyfile(keyfilePath); err != nil {
-			return err
+		if _, err := os.Stat(keyfilePath); err == nil {
+			fmt.Printf("Using existing keyfile at %s\n", keyfilePath)
+		} else if existing != nil {
+			return fmt.Errorf("keyfile not found: copy the one this storage was created with to %s, or enter \"none\" if it has none", keyfilePath)
+		} else {
+			if err := crypto.GenerateKeyfile(keyfilePath); err != nil {
+				return err
+			}
+			fmt.Printf("Generated keyfile at %s\n", keyfilePath)
 		}
 		keyfile, err = crypto.LoadKeyfile(keyfilePath)
 		if err != nil {
 			return err
 		}
 		keyfileConfigPath = config.CollapsePath(keyfilePath)
-		fmt.Printf("Generated keyfile at %s\n", keyfilePath)
 	}
 
 	// Create .gitignore to exclude keyfile from version control
 	gitignorePath := filepath.Join(dir, ".gitignore")
 	if _, err := os.Stat(gitignorePath); os.IsNotExist(err) {
-		os.WriteFile(gitignorePath, []byte("*.key\n.session\n.last\n"), 0600)
+		if err := os.WriteFile(gitignorePath, []byte("*.key\n.session\n.last\n"), 0600); err != nil {
+			return fmt.Errorf("creating .gitignore: %w", err)
+		}
 	}
 
-	if err := storage.Init(storagePath, encPassword, keyfile); err != nil {
+	if existing != nil {
+		if _, err := existing.VerifyPassword(encPassword, keyfile); err != nil {
+			return fmt.Errorf("%w (or the keyfile does not match this storage)", err)
+		}
+	} else if err := storage.Init(storagePath, encPassword, keyfile); err != nil {
 		return err
 	}
 
@@ -434,6 +465,9 @@ func cmdAdd() error {
 	name := os.Args[2]
 	target := os.Args[3]
 
+	if err := validateName(name); err != nil {
+		return err
+	}
 	user, host, port, err := parseTarget(target)
 	if err != nil {
 		return err
@@ -587,6 +621,9 @@ func cmdRename() error {
 	oldName := os.Args[2]
 	newName := os.Args[3]
 
+	if err := validateName(newName); err != nil {
+		return err
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("not initialized — run 'essh init' first")
@@ -663,9 +700,9 @@ func cmdEdit() error {
 		return err
 	}
 	if newPort != "" {
-		p, err := strconv.Atoi(newPort)
+		p, err := parsePort(newPort)
 		if err != nil {
-			return fmt.Errorf("invalid port: %s", newPort)
+			return err
 		}
 		srv.Port = p
 	}
@@ -716,7 +753,7 @@ func cmdPasswd() error {
 		return err
 	}
 
-	newPassword, err := prompt.ReadPasswordConfirm("New encryption password: ", "Confirm new password: ")
+	newPassword, err := prompt.ReadSecretConfirm("New encryption password: ", "Confirm new password: ")
 	if err != nil {
 		return err
 	}
@@ -744,6 +781,9 @@ func cmdPasswd() error {
 		return err
 	}
 
+	if p := sessionPath(); p != "" {
+		os.Remove(p) // holds the old password
+	}
 	fmt.Println("Encryption password changed successfully.")
 	return nil
 }
@@ -1023,24 +1063,47 @@ func cmdConnect(name string, useTmux bool) error {
 	return ssh.Connect(srv.Host, srv.Port, srv.User, sshPassword, command)
 }
 
+// commands are the words main dispatches on; a server with such a name could
+// never be connected to.
+var commands = []string{"init", "add", "list", "remove", "rename", "edit", "passwd", "version", "scp", "completion", "help"}
+
+// validateName rejects server names the command line could not refer to later.
+func validateName(name string) error {
+	switch {
+	case name == "" || strings.HasPrefix(name, "-"):
+		return fmt.Errorf("invalid server name %q: must not be empty or start with \"-\"", name)
+	case strings.ContainsAny(name, ":/\\") || strings.ContainsFunc(name, unicode.IsSpace):
+		return fmt.Errorf("invalid server name %q: must not contain spaces, colons or slashes", name)
+	case slices.Contains(commands, name):
+		return fmt.Errorf("invalid server name %q: it is an essh command", name)
+	}
+	return nil
+}
+
+func parsePort(s string) (int, error) {
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, fmt.Errorf("invalid port %q", s)
+	}
+	return p, nil
+}
+
+// parseTarget parses user@host[:port]. An IPv6 host needs brackets to carry a
+// port ([::1]:22) and may be written bare without one.
 func parseTarget(target string) (user, host string, port int, err error) {
-	parts := strings.SplitN(target, "@", 2)
-	if len(parts) != 2 {
+	at := strings.LastIndex(target, "@")
+	if at < 0 {
 		return "", "", 0, fmt.Errorf("invalid target %q — expected user@host[:port]", target)
 	}
-	user = parts[0]
-	hostPort := parts[1]
+	user, host, port = target[:at], target[at+1:], 22
 
-	port = 22
-	if colonIdx := strings.LastIndex(hostPort, ":"); colonIdx != -1 {
-		host = hostPort[:colonIdx]
-		p, err := strconv.Atoi(hostPort[colonIdx+1:])
-		if err != nil {
-			return "", "", 0, fmt.Errorf("invalid port in %q", target)
+	colon := strings.LastIndex(host, ":")
+	bareIPv6 := strings.Count(host, ":") > 1 && !strings.HasPrefix(host, "[")
+	if colon > strings.LastIndex(host, "]") && !bareIPv6 {
+		if port, err = parsePort(host[colon+1:]); err != nil {
+			return "", "", 0, fmt.Errorf("invalid target %q: %w", target, err)
 		}
-		port = p
-	} else {
-		host = hostPort
+		host = host[:colon]
 	}
 
 	if user == "" || host == "" {
