@@ -1,4 +1,4 @@
-module essh
+module github.com/chenyhd/essh
 
 go 1.26.0
 

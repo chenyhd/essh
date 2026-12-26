@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"essh/internal/crypto"
+	"github.com/chenyhd/essh/internal/crypto"
 )
 
 // Server represents a saved SSH server entry.

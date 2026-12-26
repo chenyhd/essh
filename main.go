@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"essh/internal/config"
-	"essh/internal/crypto"
-	"essh/internal/prompt"
-	"essh/internal/ssh"
-	"essh/internal/storage"
+	"github.com/chenyhd/essh/internal/config"
+	"github.com/chenyhd/essh/internal/crypto"
+	"github.com/chenyhd/essh/internal/prompt"
+	"github.com/chenyhd/essh/internal/ssh"
+	"github.com/chenyhd/essh/internal/storage"
 )
 
 var (
