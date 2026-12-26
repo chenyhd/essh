@@ -232,7 +232,12 @@ Prefix matching is supported — `essh p` will connect to `prod-web` if it's the
 essh
 ```
 
-Running `essh` with no arguments opens an interactive server selector. Use arrow keys or `j`/`k` to move, `Enter` to select, `q` or `Ctrl+C` to cancel. The last connected server is pre-selected.
+Running `essh` with no arguments opens an interactive server selector. The last connected server is pre-selected.
+
+- **Type** to filter the list by name or address as you go. Separate several keywords with spaces; all of them must match.
+- `Up`/`Down` (or `Ctrl+P`/`Ctrl+N`) to move; the selection wraps around at both ends.
+- `Backspace` to edit the filter, `Ctrl+U` to clear it.
+- `Enter` to select, `Ctrl+C` to cancel.
 
 ### 12. Reconnect last server
 
@@ -264,7 +269,7 @@ Select tmux session on prod-web:
   plain shell (no tmux)
 ```
 
-- Pick a session to attach to it.
+- Pick a session to attach to it. Type to filter sessions by name, with the same keys as the server list; the last two entries always stay visible.
 - **+ new session** prompts for a name (default `main`) and creates it.
 - **plain shell (no tmux)** opens a normal shell — so you always decide whether to use tmux.
 

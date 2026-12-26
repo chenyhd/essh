@@ -232,10 +232,8 @@ func cmdSelectConnect() error {
 
 	items := make([]prompt.SelectItem, len(store.Servers))
 	for i, s := range store.Servers {
-		items[i] = prompt.SelectItem{
-			Label: s.Name,
-			Desc:  fmt.Sprintf("%s@%s:%d", s.User, s.Host, s.Port),
-		}
+		addr := fmt.Sprintf("%s@%s:%d", s.User, s.Host, s.Port)
+		items[i] = prompt.SelectItem{Label: s.Name, Desc: addr, Search: addr}
 	}
 
 	// Pre-select last connected server
@@ -314,9 +312,9 @@ func tmuxCommand(useTmux bool, srv *storage.Server, sshPassword string) (string,
 		items = append(items, prompt.SelectItem{Label: s.Name, Desc: desc})
 	}
 	newIdx := len(items)
-	items = append(items, prompt.SelectItem{Label: "+ new session", Desc: ""})
+	items = append(items, prompt.SelectItem{Label: "+ new session", Pinned: true})
 	plainIdx := len(items)
-	items = append(items, prompt.SelectItem{Label: "plain shell (no tmux)", Desc: ""})
+	items = append(items, prompt.SelectItem{Label: "plain shell (no tmux)", Pinned: true})
 
 	idx, err := prompt.Select("Select tmux session on "+srv.Name+":", items, 0)
 	if err != nil {
