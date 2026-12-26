@@ -38,6 +38,7 @@ brews:
 
 nfpms:
   - package_name: essh
+    maintainer: chenyhd <chenyhd@users.noreply.github.com>
     homepage: https://github.com/chenyhd/essh
     description: Encrypted SSH client — store server credentials, connect by name
     license: MIT
