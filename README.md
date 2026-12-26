@@ -164,13 +164,13 @@ essh passwd
 
 Prompts for the current password, then a new password (with confirmation). Re-encrypts all saved SSH passwords with the new key.
 
-### 8. Check storage version
+### 8. Show version
 
 ```bash
 essh version
 ```
 
-Shows the storage file path and version number. The version increments on every change, useful for checking if the file has been updated (e.g. after syncing via Git).
+Shows the essh version, commit and build time.
 
 ### 9. Copy files (SCP)
 
@@ -214,7 +214,7 @@ Path resolution follows standard `scp` semantics:
 
 - File permissions are preserved from the source side.
 - Symlinks, devices, and other non-regular files are skipped with a notice; only regular files and directories are copied.
-- Paths containing spaces should be quoted in your shell as usual (e.g. `essh scp "./my file.txt" host:/tmp/`).
+- Paths containing spaces only need quoting in your local shell (e.g. `essh scp "host:/tmp/my file.txt" .`). `~` and the wildcards `*`, `?`, `[]` in remote paths are expanded by the server; wildcards matching several files need `-r`.
 
 ### 10. Connect
 
@@ -338,7 +338,7 @@ git remote add origin <your-private-repo>
 git push
 ```
 
-On another device, clone the repo to `~/.essh/`, then run `essh init` with the same password and copy your keyfile over. Use `essh version` to check if the storage has been updated after pulling.
+On another device, clone the repo to `~/.essh/`, copy your keyfile over, then run `essh init` with the same password. `init` finds the existing storage file and keyfile and uses them; it never overwrites either. To start over with an empty list, delete `essh-storage.json` first.
 
 ## Portability
 
