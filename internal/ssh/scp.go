@@ -13,13 +13,7 @@ import (
 
 // Upload sends a local file to a remote path via the SCP protocol.
 func Upload(client *ssh.Client, localPath, remotePath string) error {
-	f, err := os.Open(localPath)
-	if err != nil {
-		return fmt.Errorf("opening local file: %w", err)
-	}
-	defer f.Close()
-
-	info, err := f.Stat()
+	info, err := os.Stat(localPath)
 	if err != nil {
 		return fmt.Errorf("stat local file: %w", err)
 	}
@@ -27,64 +21,7 @@ func Upload(client *ssh.Client, localPath, remotePath string) error {
 		return fmt.Errorf("%s is a directory (use -r to upload recursively)", localPath)
 	}
 
-	fmt.Printf("Uploading %s (%s)...", filepath.Base(localPath), formatSize(info.Size()))
-
-	session, err := client.NewSession()
-	if err != nil {
-		return fmt.Errorf("creating session: %w", err)
-	}
-	defer session.Close()
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("getting stdin pipe: %w", err)
-	}
-
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("getting stdout pipe: %w", err)
-	}
-
-	if err := session.Start("scp -t " + remotePath); err != nil {
-		return fmt.Errorf("starting scp: %w", err)
-	}
-
-	// Read initial OK
-	if err := readAck(stdout); err != nil {
-		return fmt.Errorf("initial ack: %w", err)
-	}
-
-	// Send file header: C<mode> <size> <filename>
-	header := fmt.Sprintf("C0644 %d %s\n", info.Size(), filepath.Base(localPath))
-	if _, err := io.WriteString(stdin, header); err != nil {
-		return fmt.Errorf("sending header: %w", err)
-	}
-
-	if err := readAck(stdout); err != nil {
-		return fmt.Errorf("header ack: %w", err)
-	}
-
-	// Send file content
-	if _, err := io.Copy(stdin, f); err != nil {
-		return fmt.Errorf("sending file: %w", err)
-	}
-
-	// Send completion byte
-	if _, err := stdin.Write([]byte{0}); err != nil {
-		return fmt.Errorf("sending completion: %w", err)
-	}
-
-	if err := readAck(stdout); err != nil {
-		return fmt.Errorf("final ack: %w", err)
-	}
-
-	stdin.Close()
-	if err := session.Wait(); err != nil {
-		return fmt.Errorf("scp session: %w", err)
-	}
-
-	fmt.Println("done")
-	return nil
+	return upload(client, "scp -t -- ", localPath, remotePath, info)
 }
 
 // UploadRecursive sends a local file or directory tree to a remote path.
@@ -93,7 +30,10 @@ func UploadRecursive(client *ssh.Client, localPath, remotePath string) error {
 	if err != nil {
 		return fmt.Errorf("stat local path: %w", err)
 	}
+	return upload(client, "scp -rt -- ", localPath, remotePath, info)
+}
 
+func upload(client *ssh.Client, scpCmd, localPath, remotePath string, info os.FileInfo) error {
 	session, err := client.NewSession()
 	if err != nil {
 		return fmt.Errorf("creating session: %w", err)
@@ -109,7 +49,7 @@ func UploadRecursive(client *ssh.Client, localPath, remotePath string) error {
 		return fmt.Errorf("getting stdout pipe: %w", err)
 	}
 
-	if err := session.Start("scp -rt " + remotePath); err != nil {
+	if err := session.Start(scpCmd + remoteArg(remotePath)); err != nil {
 		return fmt.Errorf("starting scp: %w", err)
 	}
 
@@ -207,10 +147,10 @@ func sendDir(stdin io.Writer, stdout io.Reader, path string) error {
 	}
 
 	if _, err := io.WriteString(stdin, "E\n"); err != nil {
-		return fmt.Errorf("sending E for %s: %w", path, err)
+		return fmt.Errorf("sending end of %s: %w", path, err)
 	}
 	if err := readAck(stdout); err != nil {
-		return fmt.Errorf("E ack for %s: %w", path, err)
+		return fmt.Errorf("end-of-directory ack for %s: %w", path, err)
 	}
 	return nil
 }
@@ -233,7 +173,7 @@ func Download(client *ssh.Client, remotePath, localPath string) error {
 		return fmt.Errorf("getting stdout pipe: %w", err)
 	}
 
-	if err := session.Start("scp -f " + remotePath); err != nil {
+	if err := session.Start("scp -f -- " + remoteArg(remotePath)); err != nil {
 		return fmt.Errorf("starting scp: %w", err)
 	}
 
@@ -248,11 +188,14 @@ func Download(client *ssh.Client, remotePath, localPath string) error {
 		return fmt.Errorf("reading header: %w", err)
 	}
 
+	if len(header) > 0 && (header[0] == 0x01 || header[0] == 0x02) {
+		return fmt.Errorf("scp remote error: %s", strings.TrimSpace(header[1:]))
+	}
 	if len(header) == 0 || header[0] != 'C' {
 		return fmt.Errorf("unexpected scp header: %q", header)
 	}
 
-	size, filename, err := parseHeader(header)
+	mode, size, filename, err := parseCDLine(header)
 	if err != nil {
 		return err
 	}
@@ -263,33 +206,14 @@ func Download(client *ssh.Client, remotePath, localPath string) error {
 		localPath = filepath.Join(localPath, filename)
 	}
 
-	fmt.Printf("Downloading %s (%s)...", filename, formatSize(size))
+	fmt.Printf("Downloading %s...\n", filename)
 
 	// Send OK to acknowledge header
 	if _, err := stdin.Write([]byte{0}); err != nil {
 		return fmt.Errorf("sending header ack: %w", err)
 	}
-
-	// Read file content
-	f, err := os.Create(localPath)
-	if err != nil {
-		return fmt.Errorf("creating local file: %w", err)
-	}
-	defer f.Close()
-
-	if _, err := io.CopyN(f, stdout, size); err != nil {
-		return fmt.Errorf("receiving file: %w", err)
-	}
-
-	// Read trailing zero byte
-	buf := make([]byte, 1)
-	if _, err := io.ReadFull(stdout, buf); err != nil {
-		return fmt.Errorf("reading trailing byte: %w", err)
-	}
-
-	// Send final OK
-	if _, err := stdin.Write([]byte{0}); err != nil {
-		return fmt.Errorf("sending final ack: %w", err)
+	if err := receiveFile(stdin, stdout, localPath, mode, size); err != nil {
+		return err
 	}
 
 	stdin.Close()
@@ -318,7 +242,7 @@ func DownloadRecursive(client *ssh.Client, remotePath, localPath string) error {
 		return fmt.Errorf("getting stdout pipe: %w", err)
 	}
 
-	if err := session.Start("scp -rf " + remotePath); err != nil {
+	if err := session.Start("scp -rf -- " + remoteArg(remotePath)); err != nil {
 		return fmt.Errorf("starting scp: %w", err)
 	}
 
@@ -371,7 +295,7 @@ func DownloadRecursive(client *ssh.Client, remotePath, localPath string) error {
 				return err
 			}
 			dst := resolveDownloadTarget(stack, localPath, localIsDir, name)
-			if err := os.MkdirAll(dst, mode); err != nil {
+			if err := os.MkdirAll(dst, mode|0o700); err != nil {
 				return fmt.Errorf("creating dir %s: %w", dst, err)
 			}
 			stack = append(stack, dst)
@@ -383,7 +307,7 @@ func DownloadRecursive(client *ssh.Client, remotePath, localPath string) error {
 				stack = stack[:len(stack)-1]
 			}
 			if _, err := stdin.Write([]byte{0}); err != nil {
-				return fmt.Errorf("E ack: %w", err)
+				return fmt.Errorf("end-of-directory ack: %w", err)
 			}
 		default:
 			return fmt.Errorf("unexpected scp directive: %q", line)
@@ -449,7 +373,39 @@ func parseCDLine(line string) (mode os.FileMode, size int64, name string, err er
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("invalid size in %q: %w", line, err)
 	}
-	return os.FileMode(m), n, parts[2], nil
+	if n < 0 {
+		return 0, 0, "", fmt.Errorf("invalid size in %q", line)
+	}
+	// The server picks the name, so it must not be able to point outside the
+	// target directory (CVE-2019-6111).
+	name = parts[2]
+	if name == ".." || !filepath.IsLocal(name) || strings.ContainsFunc(name, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	}) {
+		return 0, 0, "", fmt.Errorf("server sent an unsafe file name: %q", name)
+	}
+	return os.FileMode(m) & os.ModePerm, n, name, nil
+}
+
+// remoteArg quotes a path for the remote shell. A leading ~ or ~user and the
+// glob characters *, ? and [] keep their meaning, as with scp.
+func remoteArg(path string) string {
+	if path == "" {
+		return "." // "name:" means the home directory
+	}
+	var b strings.Builder
+	for i, r := range path {
+		switch {
+		case r >= 0x80, r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			strings.ContainsRune("/._-+=:,@%*?[]", r), r == '~' && i == 0:
+			b.WriteRune(r)
+		case r == '\'':
+			b.WriteString(`\'`)
+		default:
+			b.WriteString("'" + string(r) + "'")
+		}
+	}
+	return b.String()
 }
 
 // readAck reads a single SCP acknowledgment byte. 0 = OK, 1 = warning, 2 = error.
@@ -479,19 +435,6 @@ func readLine(r io.Reader) (string, error) {
 		}
 		line = append(line, buf[0])
 	}
-}
-
-// parseHeader parses an SCP file header like "C0644 12345 file.txt".
-func parseHeader(header string) (size int64, filename string, err error) {
-	parts := strings.SplitN(header, " ", 3)
-	if len(parts) != 3 {
-		return 0, "", fmt.Errorf("invalid scp header: %q", header)
-	}
-	n, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil {
-		return 0, "", fmt.Errorf("invalid size in header: %w", err)
-	}
-	return n, parts[2], nil
 }
 
 // formatSize returns a human-readable file size.
