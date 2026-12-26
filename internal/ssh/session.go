@@ -32,9 +32,12 @@ func dial(host string, port int, user, password string, handshake time.Duration)
 		return nil, fmt.Errorf("loading known_hosts: %w", err)
 	}
 
+	methods, release := authMethods(password)
+	defer release()
+
 	config := &ssh.ClientConfig{
 		User:            user,
-		Auth:            authMethods(password),
+		Auth:            methods,
 		HostKeyCallback: hostKey,
 	}
 

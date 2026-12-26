@@ -9,10 +9,12 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-func authMethods(password string) []gossh.AuthMethod {
-	methods := make([]gossh.AuthMethod, 0, 3)
-
-	if signers := loadSigners(); len(signers) > 0 {
+// authMethods returns the methods to try, in order. Agent signers talk to the
+// agent while authenticating, so release must only be called afterwards.
+func authMethods(password string) (methods []gossh.AuthMethod, release func()) {
+	signers, release := loadAgentSigners()
+	signers = append(signers, loadDefaultKeySigners()...)
+	if len(signers) > 0 {
 		methods = append(methods, gossh.PublicKeys(signers...))
 	}
 
@@ -29,32 +31,29 @@ func authMethods(password string) []gossh.AuthMethod {
 		}), 3),
 	)
 
-	return methods
+	return methods, release
 }
 
-func loadSigners() []gossh.Signer {
-	signers := loadAgentSigners()
-	signers = append(signers, loadDefaultKeySigners()...)
-	return signers
-}
-
-func loadAgentSigners() []gossh.Signer {
+// loadAgentSigners returns the ssh-agent's keys. They sign over the agent
+// connection, which stays open until release is called.
+func loadAgentSigners() (signers []gossh.Signer, release func()) {
+	release = func() {}
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
-		return nil
+		return nil, release
 	}
 
 	conn, err := net.Dial("unix", sock)
 	if err != nil {
-		return nil
+		return nil, release
 	}
-	defer conn.Close()
 
-	signers, err := agent.NewClient(conn).Signers()
+	signers, err = agent.NewClient(conn).Signers()
 	if err != nil {
-		return nil
+		conn.Close()
+		return nil, release
 	}
-	return signers
+	return signers, func() { conn.Close() }
 }
 
 func loadDefaultKeySigners() []gossh.Signer {
