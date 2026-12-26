@@ -1,11 +1,14 @@
 package ssh
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -16,14 +19,16 @@ import (
 // no longer matches a recorded one is rejected, since that may indicate a
 // man-in-the-middle. This replaces ssh.InsecureIgnoreHostKey, which accepted
 // any key without verification.
-func hostKeyCallback() (gossh.HostKeyCallback, error) {
+//
+// verify is the plain known_hosts lookup behind check, without trust on first use.
+func hostKeyCallback() (check, verify gossh.HostKeyCallback, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sshDir := filepath.Join(home, ".ssh")
 	if err := os.MkdirAll(sshDir, 0o700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	path := filepath.Join(sshDir, "known_hosts")
 	// knownhosts.New fails if the file is missing, so make sure it exists.
@@ -31,9 +36,9 @@ func hostKeyCallback() (gossh.HostKeyCallback, error) {
 		f.Close()
 	}
 
-	verify, err := knownhosts.New(path)
+	verify, err = knownhosts.New(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	return func(hostname string, remote net.Addr, key gossh.PublicKey) error {
@@ -55,7 +60,42 @@ func hostKeyCallback() (gossh.HostKeyCallback, error) {
 				hostname, path)
 		}
 		return err
-	}, nil
+	}, verify, nil
+}
+
+// hostKeyAlgorithms orders the algorithms to negotiate so that key types already
+// recorded for the host come first. Otherwise a server with several keys may
+// present one that is not on file, which looks like a mismatch. It returns nil
+// (the library default) for an unknown host.
+func hostKeyAlgorithms(verify gossh.HostKeyCallback, addr string, remote net.Addr) []string {
+	// Checking a key that cannot match makes knownhosts report the recorded ones.
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil
+	}
+	probe, err := gossh.NewPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	var keyErr *knownhosts.KeyError
+	if !errors.As(verify(addr, remote, probe), &keyErr) || len(keyErr.Want) == 0 {
+		return nil
+	}
+
+	var algos []string
+	for _, known := range keyErr.Want {
+		if t := known.Key.Type(); t == gossh.KeyAlgoRSA {
+			algos = append(algos, gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256, gossh.KeyAlgoRSA)
+		} else {
+			algos = append(algos, t)
+		}
+	}
+	for _, a := range gossh.SupportedAlgorithms().HostKeys {
+		if !slices.Contains(algos, a) {
+			algos = append(algos, a)
+		}
+	}
+	return algos
 }
 
 // appendKnownHost records a newly-seen host key in the known_hosts file.

@@ -27,7 +27,7 @@ const (
 )
 
 func dial(host string, port int, user, password string, handshake time.Duration) (*ssh.Client, error) {
-	hostKey, err := hostKeyCallback()
+	checkHostKey, knownHosts, err := hostKeyCallback()
 	if err != nil {
 		return nil, fmt.Errorf("loading known_hosts: %w", err)
 	}
@@ -38,7 +38,7 @@ func dial(host string, port int, user, password string, handshake time.Duration)
 	config := &ssh.ClientConfig{
 		User:            user,
 		Auth:            methods,
-		HostKeyCallback: hostKey,
+		HostKeyCallback: checkHostKey,
 	}
 
 	// Saved IPv6 hosts keep the brackets of user@[::1]:22; JoinHostPort adds its own.
@@ -51,6 +51,7 @@ func dial(host string, port int, user, password string, handshake time.Duration)
 	// peer that accepts the connection but never answers (half-dead host, VPN or
 	// proxy still coming back after a drop) would hang the reconnect forever.
 	conn.SetDeadline(time.Now().Add(handshake))
+	config.HostKeyAlgorithms = hostKeyAlgorithms(knownHosts, addr, conn.RemoteAddr())
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
 	if err != nil {
 		conn.Close()
