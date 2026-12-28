@@ -232,7 +232,7 @@ Prefix matching is supported — `essh p` will connect to `prod-web` if it's the
 essh
 ```
 
-Running `essh` with no arguments opens an interactive server selector. The last connected server is pre-selected.
+Running `essh` with no arguments opens an interactive server selector. The servers you connected to most often in the last 7 days come first (the rest keep the order they were added in), and the last connected server is pre-selected.
 
 - **Type** to filter the list by name or address as you go. Separate several keywords with spaces; all of them must match.
 - `Up`/`Down` (or `Ctrl+P`/`Ctrl+N`) to move; the selection wraps around at both ends.

@@ -1,6 +1,65 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/chenyhd/essh/internal/storage"
+)
+
+func TestConnectionHistory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows
+	if err := os.Mkdir(filepath.Join(home, ".essh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	checkOrder := func(want ...string) {
+		t.Helper()
+		servers := []storage.Server{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}}
+		sortByRecentUse(servers, loadHistory())
+		for i, s := range servers {
+			if s.Name != want[i] {
+				t.Fatalf("position %d: got %q, want %q", i, s.Name, want[i])
+			}
+		}
+	}
+
+	if got := loadLast(); got != "" {
+		t.Errorf("no history: last = %q", got)
+	}
+	checkOrder("a", "b", "c", "d")
+
+	// The file as older versions wrote it: a bare name.
+	if err := os.WriteFile(lastPath(), []byte("b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadLast(); got != "b" {
+		t.Errorf("old format: last = %q, want b", got)
+	}
+	checkOrder("a", "b", "c", "d")
+
+	// Connections older than a week do not count, and are dropped on the next one.
+	old := time.Now().Add(-historyWindow - time.Hour)
+	saveHistory([]connection{{old, "b"}, {old, "b"}, {old, "b"}})
+	checkOrder("a", "b", "c", "d")
+	for _, name := range []string{"d", "d", "c"} {
+		recordConnection(name)
+	}
+	if n := len(loadHistory()); n != 3 {
+		t.Errorf("%d entries kept, want 3", n)
+	}
+	checkOrder("d", "c", "a", "b")
+
+	renameInHistory("c", "a")
+	if got := loadLast(); got != "a" {
+		t.Errorf("after rename: last = %q, want a", got)
+	}
+	checkOrder("d", "a", "b", "c")
+}
 
 func TestParseTarget(t *testing.T) {
 	tests := []struct {

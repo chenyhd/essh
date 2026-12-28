@@ -12,6 +12,7 @@ import (
 
 	"github.com/chenyhd/essh/internal/config"
 	"github.com/chenyhd/essh/internal/crypto"
+	"github.com/chenyhd/essh/internal/fsutil"
 	"github.com/chenyhd/essh/internal/prompt"
 	"github.com/chenyhd/essh/internal/ssh"
 	"github.com/chenyhd/essh/internal/storage"
@@ -174,22 +175,100 @@ func lastPath() string {
 	return filepath.Join(dir, ".last")
 }
 
-func loadLast() string {
+// historyWindow is how far back connections count towards the selector's order.
+const historyWindow = 7 * 24 * time.Hour
+
+// connection is one line of the .last file: "<unix time> <name>", oldest first.
+type connection struct {
+	at   time.Time
+	name string
+}
+
+func loadHistory() []connection {
 	p := lastPath()
 	if p == "" {
-		return ""
+		return nil
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return strings.TrimSpace(string(data))
+	var history []connection
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		// Older versions stored just the last server's name, without a time.
+		c := connection{name: line}
+		if ts, name, ok := strings.Cut(line, " "); ok {
+			if sec, err := strconv.ParseInt(ts, 10, 64); err == nil {
+				c = connection{at: time.Unix(sec, 0), name: name}
+			}
+		}
+		history = append(history, c)
+	}
+	return history
 }
 
-func saveLast(name string) {
-	if p := lastPath(); p != "" {
-		os.WriteFile(p, []byte(name), 0600)
+func saveHistory(history []connection) {
+	p := lastPath()
+	if p == "" {
+		return
 	}
+	var b strings.Builder
+	for _, c := range history {
+		fmt.Fprintf(&b, "%d %s\n", c.at.Unix(), c.name)
+	}
+	fsutil.WriteFileAtomic(p, []byte(b.String()))
+}
+
+// loadLast returns the name of the last connected server, or "".
+func loadLast() string {
+	history := loadHistory()
+	if len(history) == 0 {
+		return ""
+	}
+	return history[len(history)-1].name
+}
+
+// recordConnection logs a connection to name and drops entries that are too old
+// to count.
+func recordConnection(name string) {
+	now := time.Now()
+	history := slices.DeleteFunc(loadHistory(), func(c connection) bool {
+		return now.Sub(c.at) > historyWindow
+	})
+	saveHistory(append(history, connection{at: now, name: name}))
+}
+
+// renameInHistory keeps a renamed server's connection count and last-used mark.
+func renameInHistory(oldName, newName string) {
+	history := loadHistory()
+	changed := false
+	for i := range history {
+		if history[i].name == oldName {
+			history[i].name = newName
+			changed = true
+		}
+	}
+	if changed {
+		saveHistory(history)
+	}
+}
+
+// sortByRecentUse puts the servers connected to most often within historyWindow
+// first. Servers with equal counts keep their saved order.
+func sortByRecentUse(servers []storage.Server, history []connection) {
+	counts := make(map[string]int)
+	for _, c := range history {
+		if time.Since(c.at) <= historyWindow {
+			counts[c.name]++
+		}
+	}
+	slices.SortStableFunc(servers, func(a, b storage.Server) int {
+		return counts[b.Name] - counts[a.Name]
+	})
 }
 
 // verifyWithCache tries the cached session password first, then prompts.
@@ -231,6 +310,9 @@ func cmdSelectConnect() error {
 		fmt.Println("No servers saved. Use 'essh add' to add one.")
 		return nil
 	}
+
+	// Display order only: this store is never saved back.
+	sortByRecentUse(store.Servers, loadHistory())
 
 	items := make([]prompt.SelectItem, len(store.Servers))
 	for i, s := range store.Servers {
@@ -276,7 +358,7 @@ func cmdSelectConnect() error {
 		return err
 	}
 
-	saveLast(srv.Name)
+	recordConnection(srv.Name)
 	fmt.Printf("Connecting to %s@%s:%d...\n", srv.User, srv.Host, srv.Port)
 	return ssh.Connect(srv.Host, srv.Port, srv.User, sshPassword, command)
 }
@@ -642,6 +724,7 @@ func cmdRename() error {
 		return err
 	}
 
+	renameInHistory(oldName, newName)
 	fmt.Printf("Renamed %q -> %q\n", oldName, newName)
 	return nil
 }
@@ -1058,7 +1141,7 @@ func cmdConnect(name string, useTmux bool) error {
 		return err
 	}
 
-	saveLast(srv.Name)
+	recordConnection(srv.Name)
 	fmt.Printf("Connecting to %s@%s:%d...\n", srv.User, srv.Host, srv.Port)
 	return ssh.Connect(srv.Host, srv.Port, srv.User, sshPassword, command)
 }
