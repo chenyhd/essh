@@ -1,0 +1,43 @@
+name: macOS tests
+
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Scheduled runs are skipped when nothing was committed since the last one.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      found: ${{ steps.check.outputs.found }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: check
+        run: |
+          # 8 days, not 7: scheduled runs can start late.
+          if [ "$GITHUB_EVENT_NAME" != schedule ] || [ -n "$(git log -1 --since='8 days ago' --format=%h)" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No commits in the last 8 days, skipping"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.found == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
