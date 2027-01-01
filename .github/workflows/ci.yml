@@ -13,8 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        os: [linux, windows]
+    # Pushes run Linux on our own computer. Pull requests can come from anyone, so they stay on GitHub's.
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || github.event_name == 'push' && fromJSON('["self-hosted", "henry"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -25,7 +26,7 @@ jobs:
       - run: go test ./...
       # macOS runners queue for minutes, so only type-check for macOS here;
       # macos.yml runs the tests on a real one.
-      - if: matrix.os == 'ubuntu-latest'
+      - if: matrix.os == 'linux'
         run: go vet ./...
         env:
           GOOS: darwin

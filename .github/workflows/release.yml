@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   release-self-hosted:
-    runs-on: self-hosted
+    runs-on: [self-hosted, henry]
     timeout-minutes: 30
     outputs:
       skip: ${{ steps.release.outputs.skip }}
